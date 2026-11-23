@@ -13,7 +13,7 @@ import {
   type BatonDeps,
 } from "./batonLoop.js";
 import type { PrintRow } from "./printProtocol.js";
-import { PRINT_ALERT_MS, PRINT_FAILED, PRINT_REASON_STRANDED, PRINT_SPINNER_FAIL_MS, PRINT_SUCCESS, decidePrint, foldPrintBaton } from "./printProtocol.js";
+import { PRINT_ALERT_MS, PRINT_FAILED, PRINT_REASON_STRANDED, PRINT_SPINNER_FAIL_MS, PRINT_SUCCESS, SERVER_DEVICE_ID, decidePrint, foldPrintBaton } from "./printProtocol.js";
 import { decodeTicketLogGroup, encodeTicketLogGroup, type TicketLogWireInput } from "./ticketLogWire.js";
 
 // The ticket's creating device comes from its FIRST log row (any action) —
@@ -159,25 +159,27 @@ describe("PRINT_ROWS_SQL / mapPrintRows / parsePrintPayload", () => {
     expect(fold.holder).toBe(DEVICE_A);
   });
 
-  it("readPrintFold: a ticket with no rows (guest/legacy) seeds null", async () => {
+  it("readPrintFold: a guest ticket with no rows seeds the server device", async () => {
     const rows: PrintRow[] = [
       { action: "PRINT_PASS", author: null, time_stamp: 1, payload: {} },
     ];
     const { fold } = await readPrintFold(
       async () => rows,
-      TICKET,
+      { ...TICKET, admin_uuid: null },
       async () => null,
     );
-    expect(fold.holder).toBeNull();
+    expect(fold.holder).toBe(SERVER_DEVICE_ID);
   });
 
-  it("guest ticket (admin_uuid null) seeds chain[0] = null, not a requester device", async () => {
+  it("guest ticket (admin_uuid null) seeds chain[0] = the server device, not a requester device", async () => {
     // CHAIN_SEED_SQL prefers device-carrying rows, so on a guest ticket the
     // server's own PASS (author NULL, no device) is not the seed row — the
     // first human PRINT_REQUEST is. Seeding from it made the server's PASS a
     // PASS_FROM_NON_HOLDER conflict the moment a peer asked to print.
+    // The server's rows are stamped device_id:"server" (or legacy: no device,
+    // author null), so chain[0] is the server sentinel either way.
     const rows: PrintRow[] = [
-      { action: "PRINT_PASS", author: null, time_stamp: 10, payload: {} },
+      { action: "PRINT_PASS", author: null, time_stamp: 10, payload: { device_id: SERVER_DEVICE_ID } },
       { action: "PRINT_REQUEST", author: "admin-2", time_stamp: 20, payload: { device_id: DEVICE_B } },
     ];
     const guest = { ...TICKET, admin_uuid: null };
@@ -186,7 +188,7 @@ describe("PRINT_ROWS_SQL / mapPrintRows / parsePrintPayload", () => {
       guest,
       async () => rows[1]!, // the device-carrying requester row
     );
-    expect(fold.chain[0]).toBeNull();
+    expect(fold.chain[0]).toBe(SERVER_DEVICE_ID);
     expect(fold.state).toBe("solicit");
     expect(fold.conflict).toEqual([]);
 
@@ -197,6 +199,48 @@ describe("PRINT_ROWS_SQL / mapPrintRows / parsePrintPayload", () => {
       async () => rows[1]!,
     );
     expect(normal.fold.chain[0]).toBe(DEVICE_B);
+  });
+
+  it("guest ticket: server pass + request + reassign folds assigned (no conflict), then printed", async () => {
+    // The regression this pins: before the server stamped its rows, the
+    // server's PASS/REASSIGN folded onto the requesting admin's author, so a
+    // guest ticket reached PASS_FROM_NON_HOLDER + REASSIGN_FROM_NON_HOLDER →
+    // conflict and never printed.
+    const guest = { ...TICKET, admin_uuid: null };
+    const rows: PrintRow[] = [
+      { action: "PRINT_PASS", author: null, time_stamp: 10, payload: { device_id: SERVER_DEVICE_ID, seq: 1 } },
+      { action: "PRINT_REQUEST", author: "admin-2", time_stamp: 20, payload: { device_id: DEVICE_B, seq: 1 } },
+      { action: "PRINT_REASSIGN", author: null, time_stamp: 30, payload: { device_id: SERVER_DEVICE_ID, seq: 2, to: DEVICE_B } },
+    ];
+    const { fold } = await readPrintFold(async () => rows, guest, async () => null);
+    expect(fold.state).toBe("assigned");
+    expect(fold.holder).toBe(DEVICE_B);
+    expect(fold.chain).toEqual([SERVER_DEVICE_ID, DEVICE_B]);
+    expect(fold.conflict).toEqual([]);
+
+    const printed = await readPrintFold(
+      async () => [
+        ...rows,
+        { action: "PRINT_SUCCESS", author: "admin-2", time_stamp: 40, payload: { device_id: DEVICE_B, seq: 2 } },
+      ],
+      guest,
+      async () => null,
+    );
+    expect(printed.fold.state).toBe("printed");
+    expect(printed.fold.conflict).toEqual([]);
+  });
+
+  it("guest ticket: a legacy server row (no device stamp, author null) folds as the server too", async () => {
+    const guest = { ...TICKET, admin_uuid: null };
+    const rows: PrintRow[] = [
+      { action: "PRINT_PASS", author: null, time_stamp: 10, payload: {} },
+      { action: "PRINT_REQUEST", author: "admin-2", time_stamp: 20, payload: { device_id: DEVICE_B, seq: 1 } },
+      { action: "PRINT_REASSIGN", author: null, time_stamp: 30, payload: { to: DEVICE_B } },
+    ];
+    const { fold } = await readPrintFold(async () => rows, guest, async () => null);
+    expect(fold.state).toBe("assigned");
+    expect(fold.holder).toBe(DEVICE_B);
+    expect(fold.conflict).toEqual([]);
   });
 
   it("mapPrintRows(null) maps to an empty list", () => {
@@ -1007,29 +1051,30 @@ describe("runBatonPrint", () => {
     expect(result).toEqual({ outcome: "waiting", alertInMs: 55_000 });
   });
 
-  it("server device (deviceUuid null): stand-down before 60 s arms alertInMs", async () => {
-    // The server is chain[0] and has reassigned away; its creator-strand
-    // window (local observation pinned 30 s ago) has not expired yet → the
-    // stand-down arm returns the remaining time instead of a bare waiting.
+  it("server device: stand-down before 60 s arms alertInMs", async () => {
+    // The server is chain[0] (its rows stamped device_id:"server") and has
+    // reassigned away; its creator-strand window (local observation pinned 30 s
+    // ago) has not expired yet → the stand-down arm returns the remaining time
+    // instead of a bare waiting.
     const { deps, appendLog } = makeDeps(
       {
         isKitchenCapable: () => false,
         getPrintRows: async () => [
-          { action: "PRINT_PASS", author: null, time_stamp: 1000, payload: { device_id: null } },
+          { action: "PRINT_PASS", author: null, time_stamp: 1000, payload: { device_id: SERVER_DEVICE_ID } },
           { action: "PRINT_REQUEST", author: "admin-2", time_stamp: 2000, payload: { device_id: DEVICE_B } },
-          { action: "PRINT_REASSIGN", author: null, time_stamp: 3000, payload: { to: DEVICE_B, device_id: null } },
+          { action: "PRINT_REASSIGN", author: null, time_stamp: 3000, payload: { to: DEVICE_B, device_id: SERVER_DEVICE_ID } },
         ],
-        getChainSeedRow: async () => ({ action: "ADD_ITEM", author: null, time_stamp: 1, payload: { device_id: null } }),
-        deviceUuid: () => null as any,
+        getChainSeedRow: async () => ({ action: "ADD_ITEM", author: null, time_stamp: 1, payload: { device_id: SERVER_DEVICE_ID } }),
+        deviceUuid: () => SERVER_DEVICE_ID,
       },
-      DEVICE_A,
+      SERVER_DEVICE_ID,
       100_000 - 30_000,
     );
     const result = await runBatonPrint(deps, {
       ...args,
-      ticket: { ...TICKET, uuid: "t-server-alert" },
+      ticket: { ...TICKET, admin_uuid: null, uuid: "t-server-alert" },
     });
-    // me === null === chain[0], reassignAuthors includes null, window open.
+    // me === SERVER_DEVICE_ID === chain[0], reassignAuthors includes it, window open.
     expect(result).toEqual({ outcome: "waiting", alertInMs: 30_000 });
     expect(appendLog).not.toHaveBeenCalled();
   });

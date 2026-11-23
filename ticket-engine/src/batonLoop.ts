@@ -22,6 +22,7 @@ import {
   PRINT_REQUEST,
   PRINT_SPINNER_FAIL_MS,
   PRINT_SUCCESS,
+  SERVER_DEVICE_ID,
   type PrintFold,
   type PrintRow,
 } from './printProtocol.js';
@@ -137,12 +138,14 @@ export function chainSeedDevice(
   ticketAdminUuid?: string | null,
 ): string | null {
   // Guest/server ticket (`ticket.admin_uuid IS NULL`): the server is the
-  // creator and device A. It must never adopt a device from a later row — on a
-  // guest ticket the first device-stamped row is a *requester* (the server's
-  // own PASS carries no device), and seeding from it turned that PASS into
-  // PASS_FROM_NON_HOLDER → CONFLICT the moment a peer asked to print, so the
-  // ticket never printed. Mirrors Go's ChainSeed (earliest row author "" ⇒ "").
-  if (ticketAdminUuid === null) return null;
+  // creator and device A, and its PRINT_* rows are stamped
+  // `device_id: "server"` (SERVER_DEVICE_ID). chain[0] must be that sentinel —
+  // the server's own PASS/REASSIGN then fold as the holder's rows. Before the
+  // stamp the chain seeded `null` while the server's rows folded onto the
+  // requesting admin's author (no device → admin fallback) →
+  // PASS_FROM_NON_HOLDER + REASSIGN_FROM_NON_HOLDER → CONFLICT, and the guest
+  // ticket never printed. Mirrors Go's ChainSeed (server device "").
+  if (ticketAdminUuid === null) return SERVER_DEVICE_ID;
 
   const seedDevice = rowDeviceOf(seedRow);
   if (seedDevice) return seedDevice;
@@ -151,7 +154,7 @@ export function chainSeedDevice(
   // adopt a later device request as their creator just because it happened to
   // have a payload.device_id.
   if (seedRow && (seedRow.author == null || seedRow.author === '')) {
-    return null;
+    return SERVER_DEVICE_ID;
   }
 
   for (const row of rows) {
@@ -174,6 +177,7 @@ export async function readPrintFold<
   const fold = foldPrintBaton(
     rows,
     chainSeedDevice(seedRow, rows, ticket.admin_uuid),
+    ticket.admin_uuid === null,
   );
   return { fold, rows };
 }
@@ -332,6 +336,7 @@ export async function runBatonPrint<
     const fold = foldPrintBaton(
       rows,
       chainSeedDevice(seedRow, rows, ticket.admin_uuid),
+      ticket.admin_uuid === null,
     );
     const myRequest = rows.find(
       (r) =>
@@ -555,6 +560,7 @@ export async function manualTakeover<
   const fold = foldPrintBaton(
     rows,
     chainSeedDevice(seedRow, rows, ticket.admin_uuid),
+    ticket.admin_uuid === null,
   );
   if (!manualTakeoverAllowed(fold)) return false;
   const offset = await deps.getServerOffset();

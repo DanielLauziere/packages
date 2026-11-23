@@ -63,10 +63,40 @@ export interface PrintRow {
   seq?: number | null;
 }
 
+/** The server device's baton identity (server-as-device-A for guest tickets).
+ *  The server writes its PRINT_PASS / PRINT_REASSIGN rows with this literal in
+ *  `payload.device_id`, so every PRINT_* row carries exactly one actor — the
+ *  same rule clients follow (`device_id` present). Before this, the server's
+ *  rows had no device stamp, and the fold's admin-author fallback attributed
+ *  them to the requesting admin instead of the chain holder — a guest ticket
+ *  folded to PASS_FROM_NON_HOLDER + REASSIGN_FROM_NON_HOLDER → CONFLICT and
+ *  never printed (CORE-LOGIC-PRINT-LOGIC.md §8). Go mirrors this as the empty
+ *  string, matching its `admin_uuid IS NULL` convention. */
+export const SERVER_DEVICE_ID = "server";
+
 /** Read the acting device from a PRINT_* row's payload. */
 function deviceIdOf(row: PrintRow): string | null {
   const id = row.device_id ?? row.payload?.device_id;
-  return typeof id === 'string' && id ? id : null;
+  if (typeof id === 'string' && id) return id;
+  return null;
+}
+
+/**
+ * The server device's fold identity for a row it authored: a row stamped
+ * `device_id: "server"` (current server), or a row with no device stamp whose
+ * admin author is null/empty (a legacy server row — `admin_uuid IS NULL`).
+ *
+ * The server is device A for guest tickets, and a guest ticket's rows can carry
+ * no device at all. Without this, a server row folds onto whatever admin
+ * identity is available — on a guest ticket the fold's fallback would land on
+ * the requesting admin, so the server's own PASS/REASSIGN read as
+ * PASS_FROM_NON_HOLDER + REASSIGN_FROM_NON_HOLDER → CONFLICT, and the ticket
+ * never printed (CORE-LOGIC-PRINT-LOGIC.md §8).
+ */
+function serverAuthored(row: PrintRow, serverTicket: boolean): boolean {
+  if (deviceIdOf(row) === SERVER_DEVICE_ID) return true;
+  if (!serverTicket) return false;
+  return row.author == null || row.author === '';
 }
 
 /**
@@ -136,6 +166,11 @@ export interface PrintFold {
    * (`reason='stranded'`) and it has not reassigned yet. Any capable device
    * not already in the chain may request (backlog item 9). */
   stranded: boolean;
+  /** True when this fold is a guest/server ticket (`ticket.admin_uuid IS
+   *  NULL`). Only then does a row with no device stamp and a null/empty admin
+   *  author mean "the server" — on an admin ticket such a row is a legacy
+   *  client row, and the admin-author fallback is correct. */
+  serverTicket: boolean;
 }
 
 function pushByAuthor(
@@ -151,6 +186,7 @@ function pushByAuthor(
 export function foldPrintBaton(
   rows: PrintRow[],
   creator: string | null,
+  serverTicket = false,
 ): PrintFold {
   const conflicts: string[] = [];
   const reassignsBy = new Map<string | null, PrintRow[]>();
@@ -167,7 +203,14 @@ export function foldPrintBaton(
     // Identity is the device: `payload.device_id` on rows written since the
     // device change, else the legacy admin author. `row.author` itself stays
     // the admin for logging.
-    const author = deviceIdOf(row) ?? row.author ?? null;
+    //
+    // The server's rows carry `device_id: "server"` (SERVER_DEVICE_ID), so the
+    // admin fallback below never runs for them. Legacy server rows (written
+    // before the stamp) have `admin_uuid IS NULL` and no device — they are the
+    // server too, so the same sentinel applies (never the guest's admin).
+    const author = serverAuthored(row, serverTicket)
+      ? SERVER_DEVICE_ID
+      : deviceIdOf(row) ?? row.author ?? null;
     switch (row.action) {
       case PRINT_PASS:
         pushByAuthor(passesBy, author, row);
@@ -268,8 +311,12 @@ export function foldPrintBaton(
     // Identity is the device (payload.device_id), same as every other actor
     // check — comparing the raw admin author here would flag every device
     // success written since the device-identity change (backlog item 4).
-    if ((deviceIdOf(s) ?? s.author ?? null) !== current)
+    const successAuthor = serverAuthored(s, serverTicket)
+      ? SERVER_DEVICE_ID
+      : deviceIdOf(s) ?? s.author ?? null;
+    if (successAuthor !== current) {
       conflicts.push("AUTO_SUCCESS_FROM_NON_HOLDER");
+    }
   }
 
   const holderPasses = passesBy.get(current) ?? [];
@@ -321,6 +368,7 @@ export function foldPrintBaton(
     reassignAuthors,
     printFailAuthors,
     stranded,
+    serverTicket,
   };
 }
 

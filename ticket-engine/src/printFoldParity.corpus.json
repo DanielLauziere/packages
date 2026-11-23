@@ -4,12 +4,14 @@
     {
       "name": "empty: creator holds, open",
       "creator": "dev-a",
+      "server_ticket": false,
       "rows": [],
       "expect": { "state": "open", "holder": "dev-a", "decider": false, "terminal": false, "failed": false, "conflicts": [], "chain": ["dev-a"], "stranded": false }
     },
     {
       "name": "holder pass: solicit, decider",
       "creator": "dev-a",
+      "server_ticket": false,
       "rows": [
         { "action": "PRINT_PASS", "author": "admin-a", "device_id": "dev-a", "ts": 100, "seq": 1, "payload": {} }
       ],
@@ -18,6 +20,7 @@
     {
       "name": "reassign walks the chain",
       "creator": "dev-a",
+      "server_ticket": false,
       "rows": [
         { "action": "PRINT_PASS", "author": "admin-a", "device_id": "dev-a", "ts": 100, "seq": 1, "payload": {} },
         { "action": "PRINT_REASSIGN", "author": "admin-a", "device_id": "dev-a", "ts": 200, "seq": 2, "payload": { "to": "dev-b" } }
@@ -27,6 +30,7 @@
     {
       "name": "seq beats a skewed stamp: pass before reassign",
       "creator": "dev-a",
+      "server_ticket": false,
       "rows": [
         { "action": "PRINT_PASS", "author": "admin-a", "device_id": "dev-a", "ts": 9000, "seq": 1, "payload": {} },
         { "action": "PRINT_REASSIGN", "author": "admin-a", "device_id": "dev-a", "ts": 100, "seq": 2, "payload": { "to": "dev-b" } }
@@ -36,6 +40,7 @@
     {
       "name": "seq: pass strictly after reassign is REASSIGN_WITHOUT_PASS",
       "creator": "dev-a",
+      "server_ticket": false,
       "rows": [
         { "action": "PRINT_REASSIGN", "author": "admin-a", "device_id": "dev-a", "ts": 100, "seq": 2, "payload": { "to": "dev-b" } },
         { "action": "PRINT_PASS", "author": "admin-a", "device_id": "dev-a", "ts": 9000, "seq": 3, "payload": {} }
@@ -45,6 +50,7 @@
     {
       "name": "seq collision tiebreaks on the author stamp (rewind)",
       "creator": "dev-a",
+      "server_ticket": false,
       "rows": [
         { "action": "PRINT_PASS", "author": "admin-a", "device_id": "dev-a", "ts": 500, "seq": 1, "payload": {} },
         { "action": "PRINT_REASSIGN", "author": "admin-a", "device_id": "dev-a", "ts": 100, "seq": 1, "payload": { "to": "dev-b" } }
@@ -54,6 +60,7 @@
     {
       "name": "legacy rows (no seq) fall back to stamps",
       "creator": "dev-a",
+      "server_ticket": false,
       "rows": [
         { "action": "PRINT_PASS", "author": "admin-a", "device_id": "dev-a", "ts": 100, "payload": {} },
         { "action": "PRINT_REASSIGN", "author": "admin-a", "device_id": "dev-a", "ts": 200, "payload": { "to": "dev-b" } }
@@ -63,6 +70,7 @@
     {
       "name": "mixed legacy + seq compare on the stamp",
       "creator": "dev-a",
+      "server_ticket": false,
       "rows": [
         { "action": "PRINT_PASS", "author": "admin-a", "device_id": "dev-a", "ts": 100, "payload": {} },
         { "action": "PRINT_REASSIGN", "author": "admin-a", "device_id": "dev-a", "ts": 200, "seq": 5, "payload": { "to": "dev-b" } }
@@ -72,6 +80,7 @@
     {
       "name": "PASS_AFTER_REASSIGN: seq decides over the stamp",
       "creator": "dev-a",
+      "server_ticket": false,
       "rows": [
         { "action": "PRINT_PASS", "author": "admin-a", "device_id": "dev-a", "ts": 100, "seq": 1, "payload": {} },
         { "action": "PRINT_REASSIGN", "author": "admin-a", "device_id": "dev-a", "ts": 9000, "seq": 2, "payload": { "to": "dev-b" } },
@@ -82,6 +91,7 @@
     {
       "name": "a pass at the same seq point as the reassign is tolerated",
       "creator": "dev-a",
+      "server_ticket": false,
       "rows": [
         { "action": "PRINT_PASS", "author": "admin-a", "device_id": "dev-a", "ts": 100, "seq": 1, "payload": {} },
         { "action": "PRINT_REASSIGN", "author": "admin-a", "device_id": "dev-a", "ts": 9000, "seq": 1, "payload": { "to": "dev-b" } }
@@ -91,6 +101,7 @@
     {
       "name": "manual success dominates a conflict",
       "creator": "dev-a",
+      "server_ticket": false,
       "rows": [
         { "action": "PRINT_PASS", "author": "stranger", "device_id": "dev-x", "ts": 1, "seq": 1, "payload": {} },
         { "action": "PRINT_SUCCESS", "author": "admin-a", "device_id": "dev-a", "ts": 5, "seq": 1, "payload": { "manual": true } }
@@ -100,6 +111,7 @@
     {
       "name": "auto success from the holder is printed",
       "creator": "dev-a",
+      "server_ticket": false,
       "rows": [
         { "action": "PRINT_SUCCESS", "author": "admin-a", "device_id": "dev-a", "ts": 5, "seq": 1, "payload": {} }
       ],
@@ -108,6 +120,7 @@
     {
       "name": "stranded pass opens the floor",
       "creator": "dev-a",
+      "server_ticket": false,
       "rows": [
         { "action": "PRINT_PASS", "author": "admin-a", "device_id": "dev-a", "ts": 1, "seq": 1, "payload": { "reason": "stranded" } }
       ],
@@ -116,6 +129,7 @@
     {
       "name": "latest pass by seq: newer normal clears stranded",
       "creator": "dev-a",
+      "server_ticket": false,
       "rows": [
         { "action": "PRINT_PASS", "author": "admin-a", "device_id": "dev-a", "ts": 9000, "seq": 1, "payload": { "reason": "stranded" } },
         { "action": "PRINT_PASS", "author": "admin-a", "device_id": "dev-a", "ts": 100, "seq": 2, "payload": {} }
@@ -125,6 +139,7 @@
     {
       "name": "latest pass by seq: newer stranded (lower stamp) sets stranded",
       "creator": "dev-a",
+      "server_ticket": false,
       "rows": [
         { "action": "PRINT_PASS", "author": "admin-a", "device_id": "dev-a", "ts": 9000, "seq": 1, "payload": {} },
         { "action": "PRINT_PASS", "author": "admin-a", "device_id": "dev-a", "ts": 100, "seq": 2, "payload": { "reason": "stranded" } }
@@ -134,6 +149,7 @@
     {
       "name": "seq never orders across authors",
       "creator": "dev-a",
+      "server_ticket": false,
       "rows": [
         { "action": "PRINT_PASS", "author": "admin-a", "device_id": "dev-a", "ts": 100, "seq": 9, "payload": {} },
         { "action": "PRINT_PASS", "author": "admin-b", "device_id": "dev-b", "ts": 200, "seq": 1, "payload": {} },
@@ -144,6 +160,7 @@
     {
       "name": "pass from a non-holder is a conflict",
       "creator": "dev-a",
+      "server_ticket": false,
       "rows": [
         { "action": "PRINT_PASS", "author": "stranger", "device_id": "dev-x", "ts": 1, "seq": 1, "payload": {} }
       ],
@@ -152,6 +169,7 @@
     {
       "name": "auto success from a non-holder is a conflict",
       "creator": "dev-a",
+      "server_ticket": false,
       "rows": [
         { "action": "PRINT_SUCCESS", "author": "stranger", "device_id": "dev-x", "ts": 5, "seq": 1, "payload": {} }
       ],
@@ -160,6 +178,7 @@
     {
       "name": "multiple reassigns is a conflict",
       "creator": "dev-a",
+      "server_ticket": false,
       "rows": [
         { "action": "PRINT_PASS", "author": "admin-a", "device_id": "dev-a", "ts": 1, "seq": 1, "payload": {} },
         { "action": "PRINT_REASSIGN", "author": "admin-a", "device_id": "dev-a", "ts": 2, "seq": 2, "payload": { "to": "dev-b" } },
@@ -170,6 +189,7 @@
     {
       "name": "reassign cycle is a conflict",
       "creator": "dev-a",
+      "server_ticket": false,
       "rows": [
         { "action": "PRINT_PASS", "author": "admin-a", "device_id": "dev-a", "ts": 1, "seq": 1, "payload": {} },
         { "action": "PRINT_REASSIGN", "author": "admin-a", "device_id": "dev-a", "ts": 2, "seq": 2, "payload": { "to": "dev-b" } },
@@ -181,6 +201,7 @@
     {
       "name": "PRINT_FAILED alone: failed, terminal (Phase 4)",
       "creator": "dev-a",
+      "server_ticket": false,
       "rows": [
         { "action": "PRINT_FAILED", "author": "admin-b", "device_id": "dev-b", "ts": 100, "seq": 1, "payload": {} }
       ],
@@ -189,6 +210,7 @@
     {
       "name": "success dominates PRINT_FAILED — the 4:58-print / 5:00-declare race (Phase 4)",
       "creator": "dev-a",
+      "server_ticket": false,
       "rows": [
         { "action": "PRINT_FAILED", "author": "admin-b", "device_id": "dev-b", "ts": 100, "seq": 1, "payload": {} },
         { "action": "PRINT_SUCCESS", "author": "admin-a", "device_id": "dev-a", "ts": 200, "seq": 2, "payload": {} }
@@ -198,6 +220,7 @@
     {
       "name": "manual takeover success clears a failed strand (Phase 4)",
       "creator": "dev-a",
+      "server_ticket": false,
       "rows": [
         { "action": "PRINT_FAILED", "author": "admin-b", "device_id": "dev-b", "ts": 100, "seq": 1, "payload": {} },
         { "action": "PRINT_SUCCESS", "author": "admin-a", "device_id": "dev-a", "ts": 200, "seq": 2, "payload": { "manual": true } }
@@ -207,6 +230,7 @@
     {
       "name": "several PRINT_FAILED rows never conflict — multi-writer idempotency (Phase 4)",
       "creator": "dev-a",
+      "server_ticket": false,
       "rows": [
         { "action": "PRINT_FAILED", "author": "admin-a", "device_id": "dev-a", "ts": 100, "seq": 1, "payload": {} },
         { "action": "PRINT_FAILED", "author": "admin-b", "device_id": "dev-b", "ts": 101, "seq": 1, "payload": {} },
@@ -217,6 +241,7 @@
     {
       "name": "PRINT_FAILED beats an open solicit (Phase 4)",
       "creator": "dev-a",
+      "server_ticket": false,
       "rows": [
         { "action": "PRINT_PASS", "author": "admin-a", "device_id": "dev-a", "ts": 100, "seq": 1, "payload": {} },
         { "action": "PRINT_FAILED", "author": "admin-b", "device_id": "dev-b", "ts": 200, "seq": 1, "payload": {} }
@@ -226,11 +251,56 @@
     {
       "name": "conflict outranks PRINT_FAILED — the attention verdict survives (Phase 4)",
       "creator": "dev-a",
+      "server_ticket": false,
       "rows": [
         { "action": "PRINT_REASSIGN", "author": "admin-a", "device_id": "dev-a", "ts": 100, "seq": 1, "payload": { "to": "dev-b" } },
         { "action": "PRINT_FAILED", "author": "admin-b", "device_id": "dev-b", "ts": 200, "seq": 1, "payload": {} }
       ],
       "expect": { "state": "conflict", "holder": "dev-a", "decider": false, "terminal": true, "failed": true, "conflicts": ["REASSIGN_WITHOUT_PASS"], "chain": ["dev-a"], "stranded": false }
+    }
+    ,
+    {
+      "name": "guest ticket: the server announces (stamped device_id) \u2014 solicit, server is decider",
+      "creator": "server",
+      "server_ticket": true,
+      "rows": [
+        { "action": "PRINT_PASS", "author": "", "device_id": "server", "ts": 100, "seq": 1, "payload": {} }
+      ],
+      "expect": { "state": "solicit", "holder": "server", "decider": true, "terminal": false, "failed": false, "conflicts": [], "chain": ["server"], "stranded": false }
+    },
+    {
+      "name": "guest ticket: server pass + device request + server reassign folds assigned, no conflict",
+      "creator": "server",
+      "server_ticket": true,
+      "rows": [
+        { "action": "PRINT_PASS", "author": "", "device_id": "server", "ts": 100, "seq": 1, "payload": {} },
+        { "action": "PRINT_REQUEST", "author": "admin-b", "device_id": "dev-b", "ts": 110, "seq": 1, "payload": {} },
+        { "action": "PRINT_REASSIGN", "author": "", "device_id": "server", "ts": 120, "seq": 2, "payload": { "to": "dev-b" } }
+      ],
+      "expect": { "state": "assigned", "holder": "dev-b", "decider": false, "terminal": false, "failed": false, "conflicts": [], "chain": ["server", "dev-b"], "stranded": false }
+    },
+    {
+      "name": "guest ticket: a legacy server row (no device stamp, author empty) still folds as the server",
+      "creator": "server",
+      "server_ticket": true,
+      "rows": [
+        { "action": "PRINT_PASS", "author": "", "device_id": "", "ts": 100, "payload": {} },
+        { "action": "PRINT_REQUEST", "author": "admin-b", "device_id": "dev-b", "ts": 110, "seq": 1, "payload": {} },
+        { "action": "PRINT_REASSIGN", "author": "", "device_id": "", "ts": 120, "payload": { "to": "dev-b" } }
+      ],
+      "expect": { "state": "assigned", "holder": "dev-b", "decider": false, "terminal": false, "failed": false, "conflicts": [], "chain": ["server", "dev-b"], "stranded": false }
+    },
+    {
+      "name": "guest ticket: the assigned device prints \u2014 printed, no conflict",
+      "creator": "server",
+      "server_ticket": true,
+      "rows": [
+        { "action": "PRINT_PASS", "author": "", "device_id": "server", "ts": 100, "seq": 1, "payload": {} },
+        { "action": "PRINT_REQUEST", "author": "admin-b", "device_id": "dev-b", "ts": 110, "seq": 1, "payload": {} },
+        { "action": "PRINT_REASSIGN", "author": "", "device_id": "server", "ts": 120, "seq": 2, "payload": { "to": "dev-b" } },
+        { "action": "PRINT_SUCCESS", "author": "admin-b", "device_id": "dev-b", "ts": 130, "seq": 2, "payload": {} }
+      ],
+      "expect": { "state": "printed", "holder": "dev-b", "decider": false, "terminal": true, "failed": false, "conflicts": [], "chain": ["server", "dev-b"], "stranded": false }
     }
   ]
 }

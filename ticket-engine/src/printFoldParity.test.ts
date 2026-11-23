@@ -26,6 +26,7 @@ interface CorpusRow {
 interface CorpusScenario {
   name: string;
   creator: string;
+  server_ticket?: boolean;
   rows: CorpusRow[];
   expect: {
     state: string;
@@ -60,7 +61,11 @@ describe("print-fold parity corpus (Go ↔ TS)", () => {
 
   for (const sc of corpus.scenarios) {
     it(sc.name, () => {
-      const fold = foldPrintBaton(sc.rows.map(toPrintRow), sc.creator);
+      const fold = foldPrintBaton(
+        sc.rows.map(toPrintRow),
+        sc.creator,
+        sc.server_ticket ?? false,
+      );
       expect(fold.state).toBe(sc.expect.state);
       expect(fold.holder).toBe(sc.expect.holder);
       expect(fold.decider).toBe(sc.expect.decider);
