@@ -1091,6 +1091,25 @@ describe("manualTakeover", () => {
     });
   });
 
+  it("uses the device clock when the server offset exceeds the bound", async () => {
+    const logError = vi.fn();
+    const { deps, appendLog } = makeDeps({
+      getServerOffset: async () => 1_800_001,
+      logError,
+    });
+    const ok = await manualTakeover(deps, TICKET, { uuid: "admin-1" });
+
+    expect(ok).toBe(true);
+    expect(appendLog.mock.calls[0]![0]).toMatchObject({
+      action: PRINT_SUCCESS,
+      time_stamp: 100_000,
+    });
+    expect(logError).toHaveBeenCalledWith(
+      "Unsafe server timestamp offset; using device clock",
+      1_800_001,
+    );
+  });
+
   it("refuses once the ticket is terminal", async () => {
     const { deps, appendLog } = makeDeps({
       getPrintRows: async () => [

@@ -33,7 +33,10 @@ import {
   type TicketLogEntry,
 } from './applyTicketLog.js';
 import type { DbAdapter } from './dbAdapter.js';
-import { RETRY_BACKOFF_CAP_STEPS } from './consts.js';
+import {
+  parseServerTimestampOffset,
+  RETRY_BACKOFF_CAP_STEPS,
+} from './consts.js';
 import { rowTimeStamp } from './ticketLogWire.js';
 
 /** Log row as read from ticket_log / exchanged with peers (both clients'
@@ -100,9 +103,17 @@ export async function appendLog(
   input: Omit<TicketLogEntry, 'uuid'>,
 ): Promise<TicketLogEntry> {
   const lock = deps.lock ?? ((fn: () => Promise<TicketLogEntry>) => fn());
+  const logger = deps.logger ?? consoleLogger;
   return lock(async () => {
-    const offset = await deps.serverOffsetMs();
-    const now = Date.now() + offset;
+    const rawOffset = await deps.serverOffsetMs();
+    const offset = parseServerTimestampOffset(rawOffset);
+    if (offset === null) {
+      logger.warn(
+        'SERVER_TIMESTAMP_OFFSET outside ±30 minutes; using device clock',
+        { offset: rawOffset },
+      );
+    }
+    const now = Date.now() + (offset ?? 0);
 
     // `device_id` rides the row's PAYLOAD (no schema change). The baton
     // passes the acting device with its own row; otherwise the ticket's FIRST

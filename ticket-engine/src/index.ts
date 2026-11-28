@@ -112,8 +112,11 @@ export type { TicketLogWireInput, DecodedTicketLog } from "./ticketLogWire.js";
 export {
   CUTOFF_MS,
   THIRTY_MINUTES,
+  SERVER_TIMESTAMP_OFFSET_LIMIT_MS,
   SERVER_TIMESTAMP_OFFSET,
   RETRY_BACKOFF_CAP_STEPS,
+  parseServerTimestampOffset,
+  clockOffsetFromServerTimestamp,
 } from "./consts.js";
 export { TICKET_AGE_ANCHOR_SQL } from "./ticketAgeAnchor.js";
 export {

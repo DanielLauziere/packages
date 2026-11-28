@@ -97,6 +97,25 @@ describe("appendLog", () => {
     expect(ctx.notify).toHaveBeenCalledTimes(1);
   });
 
+  it("uses the device clock when the stored server offset exceeds the bound", async () => {
+    const ctx = makeDeps();
+    ctx.deps.serverOffsetMs = async () => 1_800_001;
+    const entry = await appendLog(ctx.deps, {
+      ticket_uuid: "t-1",
+      location_group_uuid: "lg-1",
+      action: "ADD_ITEM",
+      payload: { menu_item_uuid: "m-1" },
+      time_stamp: 0 as any,
+      admin_uuid: "admin-1",
+    });
+
+    expect(entry.time_stamp).toBe(1_000_000);
+    expect(ctx.warn).toHaveBeenCalledWith(
+      "SERVER_TIMESTAMP_OFFSET outside ±30 minutes; using device clock",
+      { offset: 1_800_001 },
+    );
+  });
+
   it("sanitizes payload undefined → null before writing", async () => {
     const ctx = makeDeps();
     const entry = await appendLog(ctx.deps, {

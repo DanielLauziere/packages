@@ -26,6 +26,7 @@ import {
   type PrintFold,
   type PrintRow,
 } from './printProtocol.js';
+import { parseServerTimestampOffset } from './consts.js';
 
 export interface BatonResult {
   outcome: 'printed' | 'advanced' | 'alert' | 'conflict' | 'waiting' | 'failed';
@@ -260,6 +261,16 @@ export interface BatonDeps<Ticket, TLG, TAdmin> {
   logError?(msg: string, err?: unknown): void;
 }
 
+function safeServerOffset(
+  rawOffset: unknown,
+  logError: (msg: string, err?: unknown) => void,
+): number {
+  const offset = parseServerTimestampOffset(rawOffset);
+  if (offset !== null) return offset;
+  logError('Unsafe server timestamp offset; using device clock', rawOffset);
+  return 0;
+}
+
 async function appendPrintLog<Ticket extends { uuid: string; location_group_uuid: string }>(
   deps: BatonDeps<Ticket, any, any>,
   ticket: Ticket,
@@ -310,8 +321,8 @@ export async function runBatonPrint<
   // both believe they hold the ticket (backlog item 4). `admin` stays in the
   // args for the transports and for logging.
   const me = deps.deviceUuid();
-  const offset = await deps.getServerOffset();
   const logError = deps.logError ?? ((msg: string, err?: unknown) => console.error(msg, err));
+  const offset = safeServerOffset(await deps.getServerOffset(), logError);
   let advanced = false;
 
   // chain[0] is the device of the ticket's first log row (any action), which
@@ -563,7 +574,8 @@ export async function manualTakeover<
     ticket.admin_uuid === null,
   );
   if (!manualTakeoverAllowed(fold)) return false;
-  const offset = await deps.getServerOffset();
+  const logError = deps.logError ?? ((msg: string, err?: unknown) => console.error(msg, err));
+  const offset = safeServerOffset(await deps.getServerOffset(), logError);
   await appendPrintLog(deps, ticket, admin.uuid, PRINT_SUCCESS, { manual: true }, offset);
   return true;
 }
