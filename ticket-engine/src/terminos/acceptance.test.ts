@@ -44,6 +44,56 @@ describe('isTermsGateSatisfied', () => {
   })
 })
 
+// The two-year story the `terms` table exists for (omni
+// docs/features/TERMS.md): one admin's acceptance binds the whole restaurant
+// for a given version — no other admin is ever asked — and after a ToS update
+// exactly one admin (the first to open the app) is asked again.
+describe('one acceptance per version, whole group', () => {
+  it('walks the 1.0 → 1.1 story', () => {
+    // Two years: 1.0 is the latest and already accepted for the location
+    // group, so every admin of that group passes the gate unasked.
+    expect(
+      isTermsGateSatisfied(
+        resp({ latest_version: '1.0', accepted: true, accepted_version: '1.0' }),
+        '1.0',
+      ),
+    ).toBe(true)
+
+    // The ToS are updated to 1.1: the group has only accepted 1.0, so the
+    // first admin to open the app is asked to accept.
+    expect(
+      isTermsGateSatisfied(
+        resp({ latest_version: '1.1', accepted: false, accepted_version: '1.0' }),
+        '1.1',
+      ),
+    ).toBe(false)
+
+    // One admin accepts 1.1 → the whole group passes the gate again, nobody
+    // else is asked.
+    expect(
+      isTermsGateSatisfied(
+        resp({
+          latest_version: '1.1',
+          accepted: true,
+          accepted_version: '1.1',
+          acepted_admin_uuid: 'admin-2',
+        }),
+        '1.1',
+      ),
+    ).toBe(true)
+
+    // A device that predates the app update still bundles 1.0 while the
+    // server is at 1.1: it skips the gate (the app-update gate owns that
+    // case) rather than re-accepting a version the server rejects.
+    expect(
+      isTermsGateSatisfied(
+        resp({ latest_version: '1.1', accepted: false, accepted_version: '1.0' }),
+        '1.0',
+      ),
+    ).toBe(true)
+  })
+})
+
 describe('terminos/server version parity', () => {
   it('both language files share one version and en/es stay in lockstep', () => {
     const es = getTerminosData('es')
