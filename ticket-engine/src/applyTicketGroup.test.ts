@@ -114,6 +114,48 @@ describe('applyTicketGroup (one shared adapter per ticket group)', () => {
     for (const r of rows) expect(await hasLogBeenApplied(makeAdapter(db), r.uuid)).toBe(true)
   })
 
+  it('skips a stale queue snapshot after its applied ticket was pruned', async () => {
+    const logs = [
+      logRow({ action: 'SET_STATUS_ACCEPTED', payload: {}, time_stamp: 1000 }),
+    ]
+    park(db, logs)
+
+    let lockHeld = false
+    const deps = {
+      adapter: makeAdapter(db),
+      query: async (sql: string, params?: unknown[]) => {
+        expect(lockHeld).toBe(true)
+        return db.prepare(sql).all(...((params ?? []) as any[]))
+      },
+      async lock<T>(fn: () => Promise<T>): Promise<T> {
+        lockHeld = true
+        try {
+          return await fn()
+        } finally {
+          lockHeld = false
+        }
+      },
+    }
+
+    const firstPass = await applyTicketGroup(deps, logs)
+    expect(firstPass.applied).toBe(1)
+
+    // A second worker already selected `logs`. The first worker applies them,
+    // then prune removes the settled ticket and its ledger before the stale
+    // worker acquires the apply lock.
+    db.prepare('DELETE FROM ticket_log_applied WHERE uuid = ?').run(logs[0]!.uuid)
+    db.prepare('DELETE FROM ticket_log WHERE uuid = ?').run(logs[0]!.uuid)
+    db.prepare('DELETE FROM ticket WHERE uuid = ?').run(logs[0]!.ticket_uuid)
+
+    const stalePass = await applyTicketGroup(deps, logs)
+
+    expect(stalePass.applied).toBe(0)
+    expect(stalePass.skipped).toBe(1)
+    expect(stalePass.errors).toEqual([])
+    expect(row(db, 'SELECT COUNT(*) AS c FROM ticket').c).toBe(0)
+    expect(row(db, 'SELECT COUNT(*) AS c FROM ticket_log_applied').c).toBe(0)
+  })
+
   it('skips already-applied logs via ONE batched prefetch (not a query per log)', async () => {
     const rows = [
       logRow({ action: 'SET_TABLE', payload: { table_uuid: 'tbl1' }, time_stamp: 1000 }),
@@ -139,7 +181,8 @@ describe('applyTicketGroup (one shared adapter per ticket group)', () => {
     expect(res.applied).toBe(2)
     expect(res.skipped).toBe(1)
     expect(rawQueries).toHaveLength(1)
-    expect(rawQueries[0]).toContain('"uuid" IN (')
+    expect(rawQueries[0]).toContain('FROM "ticket_log"')
+    expect(rawQueries[0]).toContain('LEFT JOIN "ticket_log_applied"')
   })
 
   it('MISSING_DEPENDENCY backs off with retry state and keeps going (no error)', async () => {

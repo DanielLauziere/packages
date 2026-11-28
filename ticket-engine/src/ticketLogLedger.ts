@@ -332,20 +332,35 @@ export async function applyTicketGroup(
 
     const entries = logs.map(fromSyncLog).sort(compareLogEntries);
 
-    // Batched already-applied check: one IN-query per chunk instead of one
-    // query per log. Reads the real DB (LedgerDeps.query contract).
+    // Revalidate the queue snapshot against the real ticket_log table while
+    // holding the apply lock. Another worker may have applied and pruned these
+    // rows after this queue was selected; replaying that stale snapshot would
+    // recreate an expired ticket after its applied-ledger rows were deleted.
     const appliedSet = new Set<string>();
+    const presentSet = new Set<string>();
     for (let i = 0; i < entries.length; i += APPLIED_CHECK_CHUNK) {
       const chunk = entries.slice(i, i + APPLIED_CHECK_CHUNK);
       const placeholders = chunk.map(() => '?').join(', ');
       const rows = await query(
-        `SELECT "uuid" FROM "ticket_log_applied" WHERE "time_stamp" IS NOT NULL AND "uuid" IN (${placeholders})`,
+        `SELECT tl."uuid", applied."uuid" AS "applied_uuid"
+         FROM "ticket_log" tl
+         LEFT JOIN "ticket_log_applied" applied
+           ON applied."uuid" = tl."uuid" AND applied."time_stamp" IS NOT NULL
+         WHERE tl."uuid" IN (${placeholders})`,
         chunk.map((e) => e.uuid),
       );
-      for (const row of rows) appliedSet.add(String(row.uuid));
+      for (const row of rows) {
+        const uuid = String(row.uuid);
+        presentSet.add(uuid);
+        if (row.applied_uuid != null) appliedSet.add(uuid);
+      }
     }
 
     for (const entry of entries) {
+      if (!presentSet.has(entry.uuid)) {
+        skipped++;
+        continue;
+      }
       if (appliedSet.has(entry.uuid)) {
         skipped++;
         continue;

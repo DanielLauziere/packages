@@ -267,6 +267,20 @@ describe("insertLog", () => {
     expect(insert!.sql).not.toContain("is_pending_push");
     expect(ctx.runs).toHaveLength(1);
   });
+
+  it("restores a lifecycle row's timestamp from its sync payload", async () => {
+    const ctx = makeDeps();
+    await insertLog(
+      ctx.deps,
+      makeRow({
+        action: "SET_STATUS_COMPLETE",
+        payload: { timeStamp: 4242 },
+        time_stamp: 9000,
+      }),
+    );
+
+    expect(ctx.runs[0]!.params![5]).toBe(4242);
+  });
 });
 
 describe("applyLog", () => {
@@ -346,7 +360,11 @@ describe("fromSyncLog time_stamp coercion", () => {
       makeRow({ uuid: "lg-late", action: "PRINT_SUCCESS", time_stamp: "999" as any }),
     ];
 
-    const res = await applyTicketGroup({ adapter, query: async () => [] }, rows);
+    const res = await applyTicketGroup({
+      adapter,
+      query: async (_sql, params = []) =>
+        (params as string[]).map((uuid) => ({ uuid, applied_uuid: null })),
+    }, rows);
     expect(res.applied).toBe(2);
     expect(res.errors).toEqual([]);
 
