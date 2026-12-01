@@ -509,9 +509,18 @@ export async function ticketToEscPos(
 
   function leftRightExact(left: string, right: string): string {
     const rightLen = right.length
+    // A value too wide for the paper cannot share a line with its label.
+    // Padding must never go negative: `' '.repeat(-n)` throws a RangeError
+    // while the ticket is still being built, which strands it before a single
+    // byte reaches the printer (a long location address / email used to do
+    // exactly that). Print the label and the value on separate lines instead
+    // and let the printer wrap the value.
+    if (rightLen >= width) {
+      return [left, right].filter(Boolean).join('\n')
+    }
     const leftMax = width - rightLen
     const leftFinal = left.length > leftMax ? left.slice(0, leftMax) : left
-    const spaces = width - (leftFinal.length + rightLen)
+    const spaces = Math.max(0, width - (leftFinal.length + rightLen))
     return leftFinal + ' '.repeat(spaces) + right
   }
 

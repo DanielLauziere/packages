@@ -13,6 +13,7 @@ import {
   rasterizeForEscPos,
   resolvePrinterWidth,
   safePrint,
+  ticketToEscPos,
 } from './escpos.js'
 
 describe('charsPerLineMM', () => {
@@ -454,5 +455,76 @@ describe('safePrint', () => {
       }
     }
     expect('ESC B not found').toBe('should not reach')
+  })
+})
+
+// A value wider than the paper used to make the receipt builder throw
+// `RangeError: Invalid count value` from `' '.repeat(-n)`, so the customer
+// ticket never reached the printer while the kitchen ticket (which skips the
+// location footer) printed fine on the same device.
+describe('ticketToEscPos — values wider than the line', () => {
+  const ticket = {
+    id: 12,
+    time_stamp: '2026-12-01T10:00:00Z',
+    menu_items: [
+      {
+        uuid: 'item-1',
+        name: 'Pupusa de queso',
+        price_whole: 2,
+        price_hundredths: 50,
+        applied_modifiers: [],
+        applied_promotions: [],
+      },
+    ],
+    combos: [],
+    applied_promotions: [],
+    total: '2.50',
+    tax_total: '0.00',
+    tip_total: '0.00',
+    grand_total: '2.50',
+    grand_total_cents: 250,
+  }
+
+  // 30 chars: 26 at 58 mm, so it overflows the line on a narrow printer.
+  const address = 'Media calle de la constitucion'
+  const loc = {
+    name: 'Casa Maya',
+    address,
+    phone: '89300019',
+    simple_print: true,
+    print_notes: true,
+    tax_percentage: 0,
+    tip_percentage: 7,
+  }
+
+  const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes)
+
+  it('prints a customer receipt whose location address is wider than the line', async () => {
+    const bytes = await ticketToEscPos(ticket, loc, {
+      kitchenTicket: false,
+      receiptPrinterWidthMm: 58,
+    })
+    expect(decode(bytes)).toContain(address)
+  })
+
+  it('prints a kitchen ticket on the same narrow width', async () => {
+    const bytes = await ticketToEscPos(ticket, loc, {
+      kitchenTicket: true,
+      receiptPrinterWidthMm: 58,
+    })
+    // Kitchen tickets stop before the location footer.
+    expect(decode(bytes)).not.toContain(address)
+  })
+
+  it('prints a customer email wider than the line on both ticket kinds', async () => {
+    const email = 'maria.lopez.hernandez.1990@gmail.com'
+    for (const kitchenTicket of [false, true]) {
+      const bytes = await ticketToEscPos(
+        { ...ticket, email },
+        loc,
+        { kitchenTicket, receiptPrinterWidthMm: 80 },
+      )
+      expect(decode(bytes)).toContain(email)
+    }
   })
 })
