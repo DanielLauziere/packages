@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
-  charsPerLineMM,
+  charsPerLineDots,
   wrapText,
   truncateText,
   leftRight,
@@ -16,14 +16,14 @@ import {
   ticketToEscPos,
 } from './escpos.js'
 
-describe('charsPerLineMM', () => {
-  it('returns floor of width * 0.45', () => {
-    expect(charsPerLineMM(80)).toBe(36)
-    expect(charsPerLineMM(58)).toBe(26)
-    expect(charsPerLineMM(0)).toBe(0)
-    expect(charsPerLineMM(1)).toBe(0)
-    expect(charsPerLineMM(2)).toBe(0)
-    expect(charsPerLineMM(3)).toBe(1)
+describe('charsPerLineDots', () => {
+  it('divides the head width by Font A 12-dot cells', () => {
+    expect(charsPerLineDots(576)).toBe(48)
+    expect(charsPerLineDots(384)).toBe(32)
+    expect(charsPerLineDots(0)).toBe(0)
+    expect(charsPerLineDots(1)).toBe(0)
+    expect(charsPerLineDots(11)).toBe(0)
+    expect(charsPerLineDots(12)).toBe(1)
   })
 })
 
@@ -136,10 +136,13 @@ describe('formatAsciiDate', () => {
 })
 
 describe('EscPosBuilder', () => {
-  it('init produces ESC @', () => {
+  it('init produces ESC @ then selects Font A', () => {
     const builder = new EscPosBuilder()
     builder.init()
-    expect(Array.from(builder.build())).toEqual([0x1b, 0x40])
+    expect(Array.from(builder.build())).toEqual([
+      0x1b, 0x40, // ESC @
+      0x1b, 0x4d, 0x00, // ESC M 0 — Font A (12 dots/char)
+    ])
   })
 
   it('build returns empty array for new builder', () => {
@@ -396,18 +399,26 @@ describe('rasterizeForEscPos', () => {
 })
 
 describe('resolvePrinterWidth', () => {
-  it('defaults to 80mm width when widthMM is not provided', () => {
-    expect(resolvePrinterWidth()).toBe(36)
+  it('defaults to an 80 mm (576-dot) head when widthDots is not provided', () => {
+    expect(resolvePrinterWidth()).toBe(48)
   })
 
-  it('defaults to 80mm when widthMM is 0 or negative', () => {
-    expect(resolvePrinterWidth(0)).toBe(36)
-    expect(resolvePrinterWidth(-1)).toBe(36)
+  it('defaults to 576 dots when widthDots is 0 or negative', () => {
+    expect(resolvePrinterWidth(0)).toBe(48)
+    expect(resolvePrinterWidth(-1)).toBe(48)
   })
 
-  it('uses provided widthMM', () => {
-    expect(resolvePrinterWidth(58)).toBe(26)
-    expect(resolvePrinterWidth(48)).toBe(21)
+  it('uses the configured dot width', () => {
+    expect(resolvePrinterWidth(384)).toBe(32)
+    expect(resolvePrinterWidth(576)).toBe(48)
+    expect(resolvePrinterWidth(832)).toBe(69)
+  })
+
+  it('maps legacy millimeter rows to standard head widths', () => {
+    expect(resolvePrinterWidth(58)).toBe(32)
+    expect(resolvePrinterWidth(80)).toBe(48)
+    // Ambiguous legacy values take the 80 mm default; too wide clips paper.
+    expect(resolvePrinterWidth(110)).toBe(48)
   })
 })
 
@@ -458,7 +469,7 @@ describe('safePrint', () => {
   })
 })
 
-// A value wider than the paper used to make the receipt builder throw
+// A value wider than the row used to make the receipt builder throw
 // `RangeError: Invalid count value` from `' '.repeat(-n)`, so the customer
 // ticket never reached the printer while the kitchen ticket (which skips the
 // location footer) printed fine on the same device.
@@ -485,8 +496,8 @@ describe('ticketToEscPos — values wider than the line', () => {
     grand_total_cents: 250,
   }
 
-  // 30 chars: 26 at 58 mm, so it overflows the line on a narrow printer.
-  const address = 'Media calle de la constitucion'
+  // A 384-dot (58 mm) head prints 32 Font A characters per row.
+  const address = 'Media calle de la constitucion y avenida central'
   const loc = {
     name: 'Casa Maya',
     address,
@@ -499,21 +510,34 @@ describe('ticketToEscPos — values wider than the line', () => {
 
   const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes)
 
+  // Every visible line must fit the head. Lines carrying an ESC/POS control
+  // prefix are skipped; content lines are pure text (the builder appends \n).
+  const assertLinesFit = (text: string, cols: number) => {
+    const lines = text
+      .split('\n')
+      .filter((line) => !/[\x00-\x09\x0b-\x1f]/.test(line))
+    expect(lines.length).toBeGreaterThan(5)
+    expect(Math.max(...lines.map((line) => line.length))).toBeLessThanOrEqual(cols)
+  }
+
   it('prints a customer receipt whose location address is wider than the line', async () => {
     const bytes = await ticketToEscPos(ticket, loc, {
       kitchenTicket: false,
-      receiptPrinterWidthMm: 58,
+      receiptPrinterWidthDots: 384,
     })
-    expect(decode(bytes)).toContain(address)
+    const text = decode(bytes)
+    expect(text).toContain(address.slice(0, 32))
+    expect(text).toContain(address.slice(32))
+    assertLinesFit(text, 32)
   })
 
   it('prints a kitchen ticket on the same narrow width', async () => {
     const bytes = await ticketToEscPos(ticket, loc, {
       kitchenTicket: true,
-      receiptPrinterWidthMm: 58,
+      receiptPrinterWidthDots: 384,
     })
     // Kitchen tickets stop before the location footer.
-    expect(decode(bytes)).not.toContain(address)
+    expect(decode(bytes)).not.toContain(address.slice(0, 32))
   })
 
   it('prints a customer email wider than the line on both ticket kinds', async () => {
@@ -522,9 +546,11 @@ describe('ticketToEscPos — values wider than the line', () => {
       const bytes = await ticketToEscPos(
         { ...ticket, email },
         loc,
-        { kitchenTicket, receiptPrinterWidthMm: 80 },
+        { kitchenTicket, receiptPrinterWidthDots: 384 },
       )
-      expect(decode(bytes)).toContain(email)
+      expect(decode(bytes)).toContain(email.slice(0, 32))
+      expect(decode(bytes)).toContain(email.slice(32))
+      assertLinesFit(decode(bytes), 32)
     }
   })
 })

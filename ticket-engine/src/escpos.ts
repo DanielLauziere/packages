@@ -1,10 +1,24 @@
 import qrcode from 'qrcode-generator'
 
 // --------------------------------------------------
-// CHAR WIDTH (MM VERSION)
+// CHAR WIDTH (PRINTER DOTS)
 // --------------------------------------------------
-export function charsPerLineMM(widthMM: number): number {
-  return Math.floor(widthMM * 0.45)
+//
+// `location_group_printer.width_millimeters` stores the printer's total
+// horizontal dot count (384 for a 58 mm head, 576 for 80 mm), not millimeters.
+// The column/field name is kept for schema compatibility; the value is dots.
+//
+// ESC/POS Font A is 12 dots wide per character (24 dots tall). The builder
+// selects Font A in `init()`, so a row's printed width is simply dots / 12 —
+// no paper-width or dots-per-inch guessing. If a printer ever runs a different
+// font, select it explicitly before printing; the 12 here must match it.
+export const ESC_POS_FONT_A_DOT_WIDTH = 12
+
+/** Default head width for a printer with no configured value (80 mm head). */
+export const DEFAULT_PRINTER_WIDTH_DOTS = 576
+
+export function charsPerLineDots(widthDots: number): number {
+  return Math.floor(widthDots / ESC_POS_FONT_A_DOT_WIDTH)
 }
 
 // --------------------------------------------------
@@ -26,6 +40,18 @@ export function wrapText(text: string, width: number): string[] {
 
   if (current.trim()) lines.push(current.trim())
   return lines
+}
+
+/**
+ * Split a value at the exact row width. Some cheap printers shrink or clip a
+ * line longer than the head instead of wrapping it, so never rely on the
+ * printer to break a long address/email for us.
+ */
+export function hardWrap(text: string, width: number): string[] {
+  const w = Math.max(1, width)
+  const lines: string[] = []
+  for (let i = 0; i < text.length; i += w) lines.push(text.slice(i, i + w))
+  return lines.length ? lines : ['']
 }
 
 export function truncateText(text: string, width: number): string {
@@ -78,7 +104,10 @@ export class EscPosBuilder {
   }
 
   init() {
-    this.write(0x1b, 0x40)
+    this.write(0x1b, 0x40) // ESC @ — initialize the printer
+    // ESC M 0 — select Font A (12 dots wide). The row-width calculation
+    // assumes this font, so never leave the printer on Font B/C.
+    this.write(0x1b, 0x4d, 0x00)
   }
 
   build(): Uint8Array {
@@ -298,11 +327,34 @@ export function addQrToReceipt(
 // --------------------------------------------------
 // PRINTER HELPERS (shared, no platform types)
 // --------------------------------------------------
-export function resolvePrinterWidth(widthMM?: number): number {
-  if (!widthMM || widthMM <= 0) {
-    return charsPerLineMM(80)
-  }
-  return charsPerLineMM(widthMM)
+/**
+ * Transitional compatibility for rows written before the dots migration.
+ *
+ * The column used to hold millimeters (58 / 72 / 80 / 110). A real ESC/POS
+ * head is never narrower than ~200 dots, so anything smaller is unambiguously a
+ * legacy millimeter value. Map it to a standard head width once, at the
+ * boundary; after every device has synced the stored value is already dots and
+ * this is a no-op. Default to the 80 mm head when in doubt — under-using the
+ * paper is safe, overflowing the head clips the right side of the receipt.
+ * Remove this shim once the migration has been live for a full release.
+ */
+export function normalizeWidthDots(widthDots: number): number {
+  if (widthDots >= 200) return widthDots
+  if (widthDots <= 60) return 384 // 58 mm head
+  return 576 // 80 mm head (also the safe default for junk legacy values)
+}
+
+/**
+ * Convert the configured printer dot width to printable characters per row.
+ * `widthDots` is the value from `location_group_printer.width_millimeters`
+ * (the field name is legacy; the value is total horizontal dots).
+ */
+export function resolvePrinterWidth(widthDots?: number): number {
+  const dots =
+    !widthDots || widthDots <= 0
+      ? DEFAULT_PRINTER_WIDTH_DOTS
+      : normalizeWidthDots(widthDots)
+  return Math.max(1, charsPerLineDots(dots))
 }
 
 export function safePrint(
@@ -488,7 +540,7 @@ export async function ticketToEscPos(
     wrapMode?: 'wrap' | 'truncate'
     qrUrl?: string
     dteQrUrl?: string
-    receiptPrinterWidthMm?: number
+    receiptPrinterWidthDots?: number
     openDrawer?: boolean
     receiptPrinterHeightMm?: number
     change?: boolean
@@ -503,20 +555,40 @@ export async function ticketToEscPos(
   const builder = new EscPosBuilder()
   builder.init()
 
+  // Text scaling multiplies the 12-dot glyph cell, so a line must be narrowed
+  // by the same factor. `print` uses this to keep centered/scaled header lines
+  // inside the head — ESC/POS takes integer multipliers, so 2.25 prints as 2x
+  // and the wrap width is divided by 2, not 2.25.
+  let widthMultiplier = 1
+  function size(widthMult: number, heightMult: number) {
+    widthMultiplier = Math.max(1, Math.floor(widthMult))
+    builder.setTextSize(widthMult, heightMult)
+  }
+  function resetSize() {
+    widthMultiplier = 1
+    builder.resetTextSize()
+  }
+
   function print(text?: string | null) {
-    builder.text(toAscii(text))
+    const cols = Math.max(1, Math.floor(width / widthMultiplier))
+    for (const line of toAscii(text).split('\n')) {
+      if (line.length <= cols) {
+        builder.text(line)
+      } else {
+        for (const part of hardWrap(line, cols)) builder.text(part)
+      }
+    }
   }
 
   function leftRightExact(left: string, right: string): string {
     const rightLen = right.length
-    // A value too wide for the paper cannot share a line with its label.
-    // Padding must never go negative: `' '.repeat(-n)` throws a RangeError
-    // while the ticket is still being built, which strands it before a single
-    // byte reaches the printer (a long location address / email used to do
-    // exactly that). Print the label and the value on separate lines instead
-    // and let the printer wrap the value.
+    // A value wider than the row cannot share a line with its label. Padding
+    // must never go negative (`' '.repeat(-n)` throws a RangeError and strands
+    // the whole ticket before a byte reaches the printer). Put the label on its
+    // own line and hard-wrap the value at the row width, so no over-long line
+    // ever depends on the printer's own wrapping behaviour.
     if (rightLen >= width) {
-      return [left, right].filter(Boolean).join('\n')
+      return [left, ...hardWrap(right, width)].filter(Boolean).join('\n')
     }
     const leftMax = width - rightLen
     const leftFinal = left.length > leftMax ? left.slice(0, leftMax) : left
@@ -524,7 +596,7 @@ export async function ticketToEscPos(
     return leftFinal + ' '.repeat(spaces) + right
   }
 
-  const width = resolvePrinterWidth(options?.receiptPrinterWidthMm)
+  const width = resolvePrinterWidth(options?.receiptPrinterWidthDots)
   const grandTotalDollars = `$${ticket.grand_total}`
   const sortedCombos = sortByName(ticket.combos ?? [])
   const sortedMenuItems = sortByName(ticket.menu_items ?? [])
@@ -541,35 +613,35 @@ export async function ticketToEscPos(
   }
 
   if (options?.ticketUpdate) {
-    builder.setTextSize(2, 2)
+    size(2, 2)
     builder.bold(true)
     print('ACTUALIZACIÓN DE RECIBO')
     builder.bold(false)
-    builder.setTextSize(1, 1)
-    builder.resetTextSize()
+    size(1, 1)
+    resetSize()
     builder.feed(1)
   }
 
-  builder.setTextSize(1, 1)
+  size(1, 1)
 
   if (!options?.kitchenTicket) {
     print(loc.name)
   }
 
   builder.feed(1)
-  builder.setTextSize(3, 3)
+  size(3, 3)
   builder.bold(true)
   print(grandTotalDollars)
   builder.feed(1)
 
   builder.bold(false)
-  builder.resetTextSize()
-  builder.setTextSize(1, 1)
+  resetSize()
+  size(1, 1)
   print(formatAsciiDate(ticket.time_stamp))
 
   // ── Fulfillment / Table header ──
   builder.alignCenter()
-  builder.setTextSize(2.25, 2.25)
+  size(2.25, 2.25)
   builder.bold(true)
   switch (ticket.fulfillment_uuid) {
     case FULFILLMENT_UUID_EATIN: {
@@ -581,7 +653,7 @@ export async function ticketToEscPos(
       break
     }
     case FULFILLMENT_UUID_DELIVERY: {
-      builder.setTextSize(1.75, 1.75)
+      size(1.75, 1.75)
       const addrParts: string[] = []
       if (ticket.guest_address_uuid && ticket.address) {
         addrParts.push(ticket.address)
@@ -608,8 +680,8 @@ export async function ticketToEscPos(
     }
   }
   builder.bold(false)
-  builder.resetTextSize()
-  builder.setTextSize(1, 1)
+  resetSize()
+  size(1, 1)
   builder.alignLeft()
 
   builder.alignLeft()

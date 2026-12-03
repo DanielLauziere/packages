@@ -189,7 +189,7 @@ class Device {
       wrapMode: "truncate",
       kitchenTicket: true,
       beepMode: "escb",
-      receiptPrinterWidthMm: 80,
+      receiptPrinterWidthDots: 576,
     });
     return sendTcp("127.0.0.1", this.printerPort, bytes);
   }
