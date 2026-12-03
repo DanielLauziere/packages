@@ -426,7 +426,12 @@ export const calculateLocationTickets = ({
 
         if (
           bogo.bogo_uuid === promotion.bogo_get &&
-          promotion.type === "REWARD"
+          promotion.type === "REWARD" &&
+          // An itemless reward is priced against the whole ticket, never a
+          // single item. A stray bogo_get left on an itemless row must not let
+          // it bypass the itemless total guard. Go already excludes it
+          // (`&& !promotion.Itemless`); this keeps both engines identical.
+          !promotion.itemless
         ) {
           for (const mi of ticket.menu_items) {
             if (
