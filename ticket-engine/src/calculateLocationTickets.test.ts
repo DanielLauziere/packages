@@ -2091,3 +2091,42 @@ describe('missing guest points read as 0', () => {
     expect(held[0]!.guests_points).toBe(500)
   })
 })
+
+// GAP-18 (omni/docs/quality/testing-gaps.md): the memo's shared signature
+// includes `promotions`, so a points_multiplier-only edit MUST bust the cache.
+// Dropping that array (a plausible "optimisation") would serve stale
+// total_points / end_points after an admin edits the multiplier, with nothing
+// else failing.
+describe('memo cache busts on a points_multiplier-only edit', () => {
+  it('recalculates total_points when only the loyalty multiplier changes', () => {
+    const base = {
+      tickets: [makeTicket(1)],
+      ticket_menu_items: [makeTMI(10, 1, 20)],
+      menu_items: [makeMenuItem(20, 10, 0)],
+      bogo_menu_items: [] as BogoMenuItemDB[],
+      ticketPromotions: [] as TicketPromotionDB[],
+      promotions: [makePromo(50, { type: 'LOYALTY', points_multiplier: 1 })],
+      tables: [] as TableDB[],
+      modifiers: [] as MenuItemModifierGroupModifierDB[],
+      ticketMenuItemsModifier: [] as TicketMenuItemModifierDB[],
+      comboComboMenuItems: [] as ComboComboMenuItemDB[],
+      tip_percentage: 0,
+      tax_percentage: 0,
+    }
+    const cache = new Map()
+
+    const first = calculateLocationTicketsMemoized(base, cache)
+    // $10 × multiplier 1 → floor(1000 × 1 / 100) = 10 points.
+    expect(first[0]!.total_points).toBe(10)
+
+    // Only points_multiplier changes — nothing about the ticket itself.
+    const edited = {
+      ...base,
+      promotions: [makePromo(50, { type: 'LOYALTY', points_multiplier: 3 })],
+    }
+    const second = calculateLocationTicketsMemoized(edited, cache)
+    expect(second[0]!.total_points).toBe(30)
+    // A cache hit would have returned the very same object.
+    expect(second[0]).not.toBe(first[0])
+  })
+})
