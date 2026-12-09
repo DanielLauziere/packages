@@ -7,9 +7,10 @@
  * injected (`LedgerDeps`), so this module is pure orchestration of the
  * documented contract:
  *
- *  - appendLog  mints a uuidv4, windows time_stamp by the server offset,
- *               sanitizes the payload, writes the row, applies it
- *               immediately (local-first), then marks the ledger.
+ *  - appendLog  mints a uuidv7 embedding the minted time_stamp, windows
+ *               time_stamp by the server offset, sanitizes the payload,
+ *               writes the row, applies it immediately (local-first), then
+ *               marks the ledger.
  *  - insertLog  (sync delivery) skips only logs whose ledger row is actually
  *               applied — a mere claim row must not block re-insertion.
  *  - applyLog   claims, applies, marks; failures bump retry_count and
@@ -38,6 +39,7 @@ import {
   RETRY_BACKOFF_CAP_STEPS,
 } from './consts.js';
 import { rowTimeStamp } from './ticketLogWire.js';
+import { newUuidV7 } from './uuidv7.js';
 
 /** Log row as read from ticket_log / exchanged with peers (both clients'
  *  `TicketLog` satisfies it). */
@@ -71,8 +73,10 @@ export interface LedgerDeps {
   applyEntry(entry: TicketLogEntry): Promise<void>;
   /** Server-clock offset in ms — every minted time_stamp is windowed by it. */
   serverOffsetMs(): Promise<number>;
-  /** Fresh uuid for a minted log. */
-  newUuid(): string;
+  /** Fresh uuid for a minted log. Default: uuidv7 embedding the row's
+   *  time_stamp — override only if you know what you're doing (the uuid
+   *  IS the wire's per-ordering signal; see uuidv7.ts). */
+  newUuid?: (time_stamp: number) => string;
   /** Notify the client's reactive layer (live queries / P2P push). */
   notify(ticketUuid?: string, action?: string): void;
   /** Optional whole-flow write lock (RN `withDbLock`). Default: identity.
@@ -139,7 +143,7 @@ export async function appendLog(
     }
 
     const entry: TicketLogEntry = {
-      uuid: deps.newUuid(),
+      uuid: (deps.newUuid ?? newUuidV7)(now),
       ticket_uuid: input.ticket_uuid,
       location_group_uuid: input.location_group_uuid,
       action: input.action,

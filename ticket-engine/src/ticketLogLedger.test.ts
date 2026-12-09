@@ -12,6 +12,7 @@ import {
   decodeTicketLogGroup,
   encodeTicketLogGroup,
 } from "./ticketLogWire.js";
+import { isUuidV7, newUuidV7, uuidTimeLead } from "./uuidv7.js";
 
 type Recorded = { sql: string; params?: any[] };
 
@@ -71,6 +72,30 @@ beforeEach(() => {
 });
 
 describe("appendLog", () => {
+  it("defaults newUuid to a uuidv7 embedding the minted time_stamp", async () => {
+    // The uuid IS the compact wire's only per-row ordering signal; the
+    // invariant uuid-lead == time_stamp is what makes every device's LWW
+    // tie-break agree (uuidv7.ts header).
+    const ctx = makeDeps();
+    delete ctx.deps.newUuid; // no injection → engine default
+    const entry = await appendLog(ctx.deps, {
+      ticket_uuid: "t-1",
+      location_group_uuid: "lg-1",
+      action: "ADD_ITEM",
+      payload: { menu_item_uuid: "m-1" },
+      time_stamp: 0 as any,
+      admin_uuid: "admin-1",
+    });
+
+    expect(isUuidV7(entry.uuid)).toBe(true);
+    // offset-windowed minted stamp (Date.now 1_000_000 + offset 5_000),
+    // NOT the raw clock.
+    expect(uuidTimeLead(entry.uuid)).toBe(
+      entry.time_stamp.toString(16).padStart(12, "0"),
+    );
+    expect(entry.time_stamp).toBe(1_005_000);
+  });
+
   it("mints an entry windowed by the server offset, inserts, applies, marks, notifies", async () => {
     const ctx = makeDeps();
     const entry = await appendLog(ctx.deps, {

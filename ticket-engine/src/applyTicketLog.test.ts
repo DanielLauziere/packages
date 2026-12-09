@@ -15,6 +15,7 @@ import {
 } from './applyTicketLog.js'
 import type { DbAdapter } from './dbAdapter.js'
 import { RETRY_BACKOFF_CAP_STEPS } from './consts.js'
+import { isUuidV7, newUuidV7, uuidTimeLead } from './uuidv7.js'
 
 class MockAdapter implements DbAdapter {
   runs: { sql: string; params?: any[] }[] = []
@@ -874,5 +875,80 @@ describe('compareLogEntries (exported sort contract — applyLogsBatch/applyTick
 
   it('identical entries compare 0', () => {
     expect(compareLogEntries(e('ADD_ITEM', 100, 'same'), e('ADD_ITEM', 100, 'same'))).toBe(0)
+  })
+})
+
+// Regression pin for the cross-device divergence: the compact wire flattens
+// every row of a ticket group onto the SAME group time, so when two
+// same-family writes (SET_TABLE here) land in one catch-up pass the guard's
+// only ordering signal is the uuid (`tl.time_stamp = ? AND tl.uuid > ?`).
+// Random v4 uuids made that a ~50/50 coin flip — one device folded to the
+// older table and diverged permanently. uuidv7 embeds the minted stamp, so
+// uuid order == mint order and BOTH arrival orders fold to the later write.
+describe('equal-stamp LWW fold (uuidv7 ordering — divergence regression)', () => {
+  const STAMP = 1765300000000
+
+  /** MockAdapter whose guard query evaluates `tl.uuid > ?` for real against
+   *  the applied set (same-priority family — SET_TABLE vs SET_TABLE), instead
+   *  of returning a canned row. Everything else falls through to MockAdapter. */
+  function foldAdapter(applied: TicketLogEntry[]): MockAdapter {
+    const a = new MockAdapter()
+    a.onQuery('SELECT uuid FROM ticket', [{ uuid: 'ticket-001' }])
+    a.onQuery('SELECT 1 FROM dining_table', [{ uuid: 'table-001' }])
+    const base = a.query.bind(a)
+    a.query = async (sql: string, params: any[] = []) => {
+      if (sql.includes('INNER JOIN ticket_log_applied') && sql.includes('tl.uuid > ?')) {
+        const familySql = sql.match(/tl\.action IN \(([^)]*)\)/)?.[1] ?? ''
+        const n = familySql.split(',').length
+        const family = params.slice(2, 2 + n)
+        const ts = params[4 + n] as number
+        const uuid = params[6 + n] as string
+        const hit = applied.some(
+          (s) =>
+            family.includes(s.action) &&
+            (s.time_stamp! > ts ||
+              (s.time_stamp === ts && s.uuid > uuid)),
+        )
+        return hit ? [{ hit: 1 }] : []
+      }
+      return base(sql, params)
+    }
+    return a
+  }
+
+  const early = entry({ uuid: newUuidV7(STAMP), time_stamp: STAMP, payload: { table_uuid: 'table-001' } })
+  const late = entry({ uuid: newUuidV7(STAMP + 50), time_stamp: STAMP, payload: { table_uuid: 'table-002' } })
+
+  it('uuidv7 lead bytes embed the stamp (the invariant this test relies on)', () => {
+    expect(early.uuid < late.uuid).toBe(true)
+    expect(uuidTimeLead(early.uuid)).toBe(STAMP.toString(16).padStart(12, '0'))
+    expect(isUuidV7(early.uuid)).toBe(true)
+  })
+
+  async function runOrder(order: TicketLogEntry[]): Promise<string | undefined> {
+    const applied: TicketLogEntry[] = []
+    const adapter = foldAdapter(applied)
+    for (const e of order) {
+      await applyTicketLog(adapter, e)
+      applied.push(e)
+    }
+    const updates = adapter.runs.filter((r) => r.sql.includes('UPDATE "ticket" SET table_uuid'))
+    return updates[updates.length - 1]?.params?.[0]
+  }
+
+  it('early-then-late: the later SET_TABLE wins', async () => {
+    expect(await runOrder([early, late])).toBe('table-002')
+  })
+
+  it('late-then-early: the earlier SET_TABLE is superseded — later still wins', async () => {
+    const applied: TicketLogEntry[] = []
+    const adapter = foldAdapter(applied)
+    await applyTicketLog(adapter, late)
+    applied.push(late)
+    await applyTicketLog(adapter, early)
+    const updates = adapter.runs.filter((r) => r.sql.includes('UPDATE "ticket" SET table_uuid'))
+    // The later write applied first; the earlier one must write NOTHING.
+    expect(updates).toHaveLength(1)
+    expect(updates[0]!.params![0]).toBe('table-002')
   })
 })

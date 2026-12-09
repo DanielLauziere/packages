@@ -147,6 +147,7 @@ export type {
   TicketLogRow,
   TicketGroupDeps,
 } from "./ticketLogLedger.js";
+export { newUuidV7, uuidTimeLead, isUuidV7 } from "./uuidv7.js";
 export {
   DEFAULT_POD_URL,
   POD_URL_STORAGE_KEY,
