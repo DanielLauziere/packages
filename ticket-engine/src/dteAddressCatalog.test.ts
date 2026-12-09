@@ -1,5 +1,8 @@
+import { readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { describe, it, expect } from 'vitest'
 import {
+  DTE_ADDRESS_CATALOG_SOURCE,
   DTE_DEPARTAMENTOS,
   DTE_MUNICIPIOS,
   DTE_DISTRITOS,
@@ -8,6 +11,26 @@ import {
   dteOptionLabel,
   dteOptionsWithCurrent,
 } from './dteAddressCatalog.js'
+
+// Vendored snapshot of the official MH workbook, produced by
+// scripts/extractDteAddressCatalog.py (see the header of dteAddressCatalog.ts
+// for the republish workflow).
+const official = JSON.parse(
+  readFileSync(new URL('./dteAddressCatalog.official.json', import.meta.url), 'utf8'),
+) as {
+  source: {
+    publisher: string
+    title: string
+    version: string
+    download: string
+    workbookSha256: string
+    workbookModifiedAt: string
+    downloadedAt: string
+  }
+  departamentos: { codigo: string; nombre: string }[]
+  municipios: { codigo: string; nombre: string; departamento: string }[]
+  distritos: { codigo: string; nombre: string; departamento: string }[]
+}
 
 const TWO_DIGITS = /^\d{2}$/
 
@@ -96,3 +119,52 @@ describe('dteAddressCatalog (MH CAT-012/013/008)', () => {
     expect(dteOptionsWithCurrent(options, '')).toEqual(options)
   })
 })
+
+describe('dteAddressCatalog freshness (official workbook snapshot)', () => {
+  it('matches the vendored snapshot of the official workbook', () => {
+    // Departamentos/distritos: exact {codigo, nombre} in official section order.
+    expect(DTE_DEPARTAMENTOS).toEqual(official.departamentos)
+    // Municipios carry the order-derived departamento; distritos also carry the
+    // Omni-side municipio parent, which the workbook does not publish.
+    expect(DTE_MUNICIPIOS).toEqual(official.municipios)
+    expect(
+      DTE_DISTRITOS.map(({ codigo, nombre, departamento }) => ({
+        codigo,
+        nombre,
+        departamento,
+      })),
+    ).toEqual(official.distritos)
+  })
+
+  it('records the same source provenance as DTE_ADDRESS_CATALOG_SOURCE', () => {
+    expect(DTE_ADDRESS_CATALOG_SOURCE.publisher).toBe(official.source.publisher)
+    expect(DTE_ADDRESS_CATALOG_SOURCE.title).toBe(official.source.title)
+    expect(DTE_ADDRESS_CATALOG_SOURCE.version).toBe(official.source.version)
+    expect(DTE_ADDRESS_CATALOG_SOURCE.download).toBe(official.source.download)
+    expect(official.source.workbookSha256).toMatch(/^[0-9a-f]{64}$/)
+    expect(official.source.downloadedAt).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+  })
+})
+
+// Opt-in republish probe: re-download the official workbook and fail when its
+// bytes changed. Run with DTE_CATALOG_LIVE=1 (network required); on failure,
+// re-run scripts/extractDteAddressCatalog.py and review the fixture diff —
+// see the header of dteAddressCatalog.ts for the workflow.
+describe.runIf(process.env.DTE_CATALOG_LIVE === '1')(
+  'dteAddressCatalog live freshness',
+  () => {
+    it('the published workbook still matches the vendored snapshot', async () => {
+      const res = await fetch(official.source.download, { redirect: 'follow' })
+      expect(res.ok, `download failed: HTTP ${res.status}`).toBe(true)
+      const sha = createHash('sha256')
+        .update(Buffer.from(await res.arrayBuffer()))
+        .digest('hex')
+      expect(
+        sha,
+        'the MH republished the address-catalog workbook (sha256 changed); ' +
+          'run scripts/extractDteAddressCatalog.py on the new file, review the ' +
+          'fixture diff, and update DTE_ADDRESS_CATALOG_SOURCE if the version changed',
+      ).toBe(official.source.workbookSha256)
+    })
+  },
+)

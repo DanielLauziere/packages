@@ -187,6 +187,7 @@ export { ticketIdFromUUID } from "./ticketId.js";
 export { helpData, getHelpData } from "./help/index.js";
 export { terminosData, getTerminosData } from "./terminos/index.js";
 export {
+  DTE_ADDRESS_CATALOG_SOURCE,
   DTE_DEPARTAMENTOS,
   DTE_MUNICIPIOS,
   DTE_DISTRITOS,

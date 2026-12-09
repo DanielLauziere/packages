@@ -1,8 +1,26 @@
 // DTE address catalogs: CAT-012 Departamento, CAT-013 Municipio, CAT-008 Distrito.
-// Source: Ministerio de Hacienda / DGII, "Catálogos - Facturación Electrónica V1.1"
-// (https://factura.gob.sv/informacion-tecnica-y-funcional/ → wpdmdl=5353).
+// Source: Ministerio de Hacienda / DGII — see DTE_ADDRESS_CATALOG_SOURCE below.
 // Every code is a 2-char zero-padded string; codes repeat across departments, so
 // municipios/distritos are always looked up together with their departamento.
+//
+// Freshness: dteAddressCatalog.official.json is the vendored snapshot of the
+// official workbook (produced by scripts/extractDteAddressCatalog.py), and the
+// offline test asserts these arrays match it. When Hacienda republishes the
+// workbook, the env-gated live test (DTE_CATALOG_LIVE=1, sha256 of the download)
+// fails first; the script then regenerates the fixture for review, and the
+// offline test forces this file to follow. The workbook publishes only
+// código/valores columns: municipio→departamento parents are derived from
+// section order (recorded in the fixture); distrito→municipio parents are not
+// published at all and are Omni-side groupings, covered by the structural tests
+// and the real-transmission triple (02/17/09) below.
+
+export const DTE_ADDRESS_CATALOG_SOURCE = {
+  publisher: 'Ministerio de Hacienda / DGII',
+  title: 'CATÁLOGOS - FACTURACIÓN ELECTRÓNICA',
+  version: 'V1.1',
+  url: 'https://factura.gob.sv/informacion-tecnica-y-funcional/',
+  download: 'https://factura.gob.sv/?wpdmdl=5353',
+} as const
 
 export interface DteAddressOption {
   codigo: string
