@@ -849,3 +849,60 @@ describe("fleet scenario 3 — admin ticket (creator admin #1), 10 apps", () => 
     });
   }
 });
+
+// ---------------------------------------------------------------------------
+// F6 — legacy rows (written before the device-identity change) carry no
+// payload.device_id, and the compact wire flattens per-row authors to
+// admin_uuid[0]. The encoder's device_id backfill is the only thing that
+// keeps a receiver's fold equal to the origin's: without it the receiver
+// folds the last pass from the creator instead of the real holder →
+// PASS_FROM_NON_HOLDER on one replica and a clean pass on another.
+// ---------------------------------------------------------------------------
+
+describe("legacy rows fold identically on origin and receiver (F6)", () => {
+  const CREATOR = "adm-1";
+  const legacy = [
+    { uuid: "leg-1", action: "PRINT_PASS", payload: {}, time_stamp: 1000, admin_uuid: "adm-1" },
+    { uuid: "leg-2", action: "PRINT_REASSIGN", payload: { to: "adm-2" }, time_stamp: 2000, admin_uuid: "adm-1" },
+    { uuid: "leg-3", action: "PRINT_PASS", payload: {}, time_stamp: 3000, admin_uuid: "adm-2" },
+  ];
+
+  it("holds the baton the same way after the round-trip", () => {
+    // Origin: the stored rows — no device_id, true per-row authors.
+    const originRows = legacy.map((r) => ({
+      uuid: r.uuid,
+      action: r.action,
+      author: r.admin_uuid,
+      time_stamp: r.time_stamp,
+      payload: r.payload,
+    }));
+    const originFold = foldPrintBaton(originRows, CREATOR);
+
+    // Receiver: exactly what decode produces — payload stamped with the
+    // actor, author flattened to admin_uuid[0].
+    const decoded = decodeTicketLogGroup(TICKET, LG, encodeTicketLogGroup(legacy));
+    const receiverRows = decoded.map((r) => ({
+      uuid: r.uuid,
+      action: r.action,
+      author: r.admin_uuid ?? null,
+      time_stamp: r.time_stamp,
+      payload: r.payload,
+    }));
+    const receiverFold = foldPrintBaton(receiverRows, CREATOR);
+
+    expect(receiverFold.state).toBe(originFold.state);
+    expect(receiverFold.holder).toBe(originFold.holder);
+    expect(receiverFold.decider).toBe(originFold.decider);
+    expect(receiverFold.terminal).toBe(originFold.terminal);
+    expect(receiverFold.failed).toBe(originFold.failed);
+    expect(receiverFold.conflict).toEqual(originFold.conflict);
+    expect(receiverFold.chain).toEqual(originFold.chain);
+    expect(receiverFold.stranded).toBe(originFold.stranded);
+
+    // Concrete expectations: adm-1 opens the floor, hands the baton to
+    // adm-2, adm-2 passes from the holder — no conflict anywhere.
+    expect(originFold.holder).toBe("adm-2");
+    expect(originFold.conflict).toEqual([]);
+    expect(receiverFold.conflict).toEqual([]);
+  });
+});

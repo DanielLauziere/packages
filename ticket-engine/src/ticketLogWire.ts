@@ -146,6 +146,43 @@ const withCompletionTimeStamp = (
   return { ...obj, timeStamp: time_stamp }
 }
 
+/**
+ * The baton's five actions. A PRINT_* row's actor is `payload.device_id`,
+ * with the row's own admin as the legacy fallback — but this wire flattens
+ * every author to `admin_uuid[0]`, so a legacy row (written before the
+ * device-identity change) folds by its true author on the origin and by the
+ * creator on every replica that received it: PASS_FROM_NON_HOLDER on one
+ * device, a clean pass on another (audit F6) → double print or none.
+ *
+ * Encoders therefore backfill `payload.device_id` from the row's own author —
+ * once the identity rides the payload it survives the flatten, the same way
+ * lifecycle rows backfill `timeStamp`. A row with no author (the server's
+ * own, `admin_uuid` IS NULL/`''`) is left alone: `''` is the fold's server
+ * sentinel, not an actor to invent.
+ */
+const PRINT_ROW_ACTIONS = new Set([
+  'PRINT_SUCCESS',
+  'PRINT_PASS',
+  'PRINT_REQUEST',
+  'PRINT_REASSIGN',
+  'PRINT_FAILED',
+])
+
+const withPrintDeviceId = (
+  payload: unknown,
+  action: string,
+  adminUuid: string | null | undefined,
+): unknown => {
+  if (!PRINT_ROW_ACTIONS.has(action)) return payload
+  if (payload === null || typeof payload !== 'object' || Array.isArray(payload))
+    return payload
+  if (adminUuid == null || adminUuid === '') return payload
+  const obj = payload as Record<string, unknown>
+  const existing = obj.device_id
+  if (typeof existing === 'string' && existing !== '') return payload
+  return { ...obj, device_id: adminUuid }
+}
+
 export const encodeTicketLogGroup = (
   sourceLogs: TicketLogWireInput[],
 ): CompactTicketLogGroup => {
@@ -170,7 +207,11 @@ export const encodeTicketLogGroup = (
     wireLogs.push({
       u: log.uuid,
       a: actionIdForTicketLog(log.action),
-      p: withCompletionTimeStamp(log.payload, log.time_stamp, log.action),
+      p: withPrintDeviceId(
+        withCompletionTimeStamp(log.payload, log.time_stamp, log.action),
+        log.action,
+        log.admin_uuid,
+      ),
     })
 
     if (log.action === 'SET_STATUS_COMPLETE') {

@@ -65,8 +65,11 @@ describe('compact ticket-log wire protocol', () => {
       admin_uuid: ['admin-a', 'admin-b'],
       logs: [
         { u: 'earlier', a: 3, p: { table_uuid: 'table' } },
-        { u: 'later', a: 19, p: {} },
-        { u: 'last', a: 18, p: { reason: 'handoff' } },
+        // PRINT_* rows also ride the actor backfill: payload.device_id from
+        // the row's own author (the flatten below would otherwise misattribute
+        // them — audit F6).
+        { u: 'later', a: 19, p: { device_id: 'admin-b' } },
+        { u: 'last', a: 18, p: { reason: 'handoff', device_id: 'admin-b' } },
       ],
     })
 
@@ -87,7 +90,7 @@ describe('compact ticket-log wire protocol', () => {
         ticket_uuid: 'ticket',
         location_group_uuid: 'location',
         action: 'PRINT_REQUEST',
-        payload: {},
+        payload: { device_id: 'admin-b' },
         time_stamp: 220,
         admin_uuid: 'admin-a',
       },
@@ -96,7 +99,7 @@ describe('compact ticket-log wire protocol', () => {
         ticket_uuid: 'ticket',
         location_group_uuid: 'location',
         action: 'PRINT_PASS',
-        payload: { reason: 'handoff' },
+        payload: { reason: 'handoff', device_id: 'admin-b' },
         time_stamp: 220,
         admin_uuid: 'admin-a',
       },
@@ -417,5 +420,79 @@ describe('per-row lifecycle times on the wire', () => {
     expect(at('SET_STATUS_PAID') - at('SET_STATUS_READY')).toBe(10000)
     expect(at('SET_STATUS_PAID') - at('SET_STATUS_COMPLETE')).toBe(30000)
     expect(at('SET_STATUS_ACCEPTED') - at('SET_STATUS_COMPLETE')).toBe(4000)
+  })
+})
+
+describe('the print actor on the wire (F6)', () => {
+  // The baton fold identifies a PRINT_* row by payload.device_id, with the
+  // row's own admin as the legacy fallback — but decode flattens every author
+  // to admin_uuid[0]. A legacy row (no device_id) therefore folded by its
+  // true author on the origin and by the creator on every replica that
+  // received it: PASS_FROM_NON_HOLDER on one device, a clean pass on another
+  // → double print or none. Encoders backfill the actor so it rides the
+  // payload and survives the flatten.
+  it('backfills each legacy PRINT_* row with its own author', () => {
+    const wire = encodeTicketLogGroup([
+      { uuid: 'r', action: 'PRINT_REQUEST', payload: {}, time_stamp: 1000, admin_uuid: 'adm-1' },
+      { uuid: 'p', action: 'PRINT_PASS', payload: {}, time_stamp: 2000, admin_uuid: 'adm-2' },
+      { uuid: 'f', action: 'PRINT_FAILED', payload: {}, time_stamp: 3000, admin_uuid: 'adm-2' },
+    ])
+    const deviceOf = (u: string) =>
+      (wire.logs.find((l) => l.u === u)!.p as Record<string, string>).device_id
+    expect(deviceOf('r')).toBe('adm-1')
+    expect(deviceOf('p')).toBe('adm-2')
+    expect(deviceOf('f')).toBe('adm-2')
+  })
+
+  it('keeps an existing payload device_id verbatim', () => {
+    const wire = encodeTicketLogGroup([
+      { uuid: 's', action: 'PRINT_PASS', payload: { device_id: 'server' }, time_stamp: 1000, admin_uuid: '' },
+      { uuid: 'd', action: 'PRINT_PASS', payload: { device_id: 'dev-a' }, time_stamp: 2000, admin_uuid: 'adm-1' },
+      { uuid: 'e', action: 'PRINT_SUCCESS', payload: { device_id: '' }, time_stamp: 3000, admin_uuid: 'adm-1' },
+    ])
+    const deviceOf = (u: string) =>
+      (wire.logs.find((l) => l.u === u)!.p as Record<string, string>).device_id
+    expect(deviceOf('s')).toBe('server')
+    expect(deviceOf('d')).toBe('dev-a')
+    // An empty stamp is no stamp: DeviceIdOf ignores '', so it is refilled.
+    expect(deviceOf('e')).toBe('adm-1')
+  })
+
+  it('leaves non-PRINT payloads byte-for-byte', () => {
+    const wire = encodeTicketLogGroup([
+      { uuid: 'i', action: 'ADD_ITEM', payload: {}, time_stamp: 1000, admin_uuid: 'adm-1' },
+      { uuid: 'c', action: 'SET_STATUS_COMPLETE', payload: {}, time_stamp: 2000, admin_uuid: 'adm-1' },
+    ])
+    expect(wire.logs.find((l) => l.u === 'i')!.p).toEqual({})
+    // The lifecycle backfill still owns its rows; no device_id creeps in.
+    expect(wire.logs.find((l) => l.u === 'c')!.p).toEqual({ timeStamp: 2000 })
+  })
+
+  it('leaves a row with no author alone (the server sentinel)', () => {
+    // The server's own rows: admin_uuid IS NULL / ''. '' is the fold's server
+    // identity, not an actor to invent — a backfilled '' would be ignored by
+    // DeviceIdOf anyway, and stamping it would only bloat the payload.
+    const wire = encodeTicketLogGroup([
+      { uuid: 's', action: 'PRINT_PASS', payload: {}, time_stamp: 1000, admin_uuid: null },
+      { uuid: 't', action: 'PRINT_PASS', payload: {}, time_stamp: 2000, admin_uuid: '' },
+    ])
+    expect(wire.logs[0]!.p).toEqual({})
+    expect(wire.logs[1]!.p).toEqual({})
+  })
+
+  it('survives decode, where the author is flattened to admin_uuid[0]', () => {
+    const rows = decodeTicketLogGroup(
+      't',
+      'lg',
+      encodeTicketLogGroup([
+        { uuid: 'r', action: 'PRINT_REQUEST', payload: {}, time_stamp: 1000, admin_uuid: 'adm-1' },
+        { uuid: 'p', action: 'PRINT_PASS', payload: {}, time_stamp: 2000, admin_uuid: 'adm-2' },
+      ]),
+    )
+    // The flatten still happens — the payload is what keeps the actors apart.
+    expect(rows.every((r) => r.admin_uuid === 'adm-1')).toBe(true)
+    expect((rows.find((r) => r.uuid === 'p')!.payload as Record<string, string>).device_id).toBe(
+      'adm-2',
+    )
   })
 })
